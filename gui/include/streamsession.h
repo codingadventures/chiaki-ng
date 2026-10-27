@@ -42,6 +42,8 @@
 #include <QThread>
 #include <QWaitCondition>
 #include <QAtomicInteger>
+
+#include <atomic>
 #if CHIAKI_GUI_ENABLE_SPEEX
 #include <QQueue>
 #include <speex/speex_echo.h>
@@ -66,6 +68,8 @@ typedef struct haptic_packet_t
 
 class SdeckHapticsWorker;
 #endif
+
+class DualSenseBtHaptics;
 
 	struct StreamSessionConnectInfo
 	{
@@ -282,6 +286,11 @@ class StreamSession : public QObject
 		// A connected controller restarts the retries; older ones stop
 		quint64 haptics_retry_generation = 0;
 		size_t haptics_retry_attempt = 0;
+		QThread *bt_haptics_thread = nullptr;
+		DualSenseBtHaptics *bt_haptics = nullptr;
+		int bt_haptics_controller_id = -1;
+		bool dualsense_features_enabled = false;
+		std::atomic<bool> bt_haptics_active{false};
 		SDL_AudioCVT haptics_cvt;
 		uint8_t *haptics_resampler_buf;
 		MicBuf mic_buf;
@@ -325,6 +334,8 @@ class StreamSession : public QObject
 		void Event(ChiakiEvent *event);
 		void DisconnectHaptics();
 		void ConnectHaptics();
+		void ConnectBtHaptics(Controller *controller, int controller_id);
+		void StopBtHaptics();
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
 		void ConnectSdeckHaptics();
 		void StopSdeckHaptics();
@@ -383,6 +394,7 @@ class StreamSession : public QObject
 	signals:
 		void FfmpegFrameAvailable();
 		void RumbleHapticPushed(uint16_t strength);
+		void BtHapticsPushed(QByteArray samples);
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
 		void SdeckHapticPushed(haptic_packet_t packetl, haptic_packet_t packetr);
 #endif
