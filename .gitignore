@@ -39,3 +39,19 @@ chiaki.conf
 .cache/
 *.vscode
 site/
+
+# Local Legion runtime data is never part of the source backup.
+__pycache__/
+*.AppImage.sha256
+*.bundle
+*.pgm
+*.log
+Chiaki*.conf
+pl_render_params.conf
+/lab/config/
+/lab/data/
+/lab/cache/
+/lab/state/
+/lab/steam/
+/lab/run-*/
+/lab/backup-*/

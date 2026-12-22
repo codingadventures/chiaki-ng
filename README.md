@@ -1,4 +1,8 @@
 
+> **Unofficial Legion Go 2 branch.** See the [handheld build notes](lab/README.md)
+> for controller routing, direct presentation and the optional SteamOS launcher.
+> The upstream project documentation follows.
+
 ![chiaki-ng Logo](gui/res/chiaking-logo.svg)
 
 # [chiaki-ng](https://chiaki-ng.github.io/chiaki-ng/)

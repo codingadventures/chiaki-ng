@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+ulimit -c 0
+cd "$HOME/.local/share/chiaki-go2-lab/kit"
+exec >>../steam/launch.log 2>&1
+printf '\n%s Starting Chiaki-ng Lab from Steam\n' "$(date -Iseconds)"
+# Leave LSFG-VK enablement to Decky's per-game profile.
+export LANG=C.UTF-8 CHIAKI_LAB_GO2=1
+if pgrep -u "$(id -u)" -x chiaki >/dev/null; then
+    echo 'An existing Chiaki session is running. Close it before starting the lab.'
+    exit 1
+fi
+# AppRun isolates XDG_DATA_HOME. Expose just the installed 64-bit LSFG manifest.
+lsfg_manifest="$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_LSFGVK_frame_generation.json"
+if [[ -r "$lsfg_manifest" && ${DISABLE_LSFGVK:-} != 1 ]]; then
+    export VK_ADD_IMPLICIT_LAYER_PATH="${VK_ADD_IMPLICIT_LAYER_PATH:+$VK_ADD_IMPLICIT_LAYER_PATH:}$lsfg_manifest"
+fi
+# Decky clears the WSI opt-in when its workaround is off. Respect an explicit opt-out.
+if [[ -n ${GAMESCOPE_WAYLAND_DISPLAY:-} && ${DISABLE_GAMESCOPE_WSI:-} != 1 ]]; then
+    export ENABLE_GAMESCOPE_WSI="${ENABLE_GAMESCOPE_WSI:-1}"
+fi
+# Allow direct Sony access even on hotplug. The app filters its Steam alias.
+IFS=, read -ra entries <<< "${SDL_GAMECONTROLLER_IGNORE_DEVICES:-}"
+keep=()
+for entry in "${entries[@]}"; do
+    [[ "${entry,,}" == 0x054c/0x0ce6 ]] || keep+=("$entry")
+done
+SDL_GAMECONTROLLER_IGNORE_DEVICES=$(IFS=,; echo "${keep[*]}")
+export SDL_GAMECONTROLLER_IGNORE_DEVICES SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1
+if [[ -e ../steam/next-test || -L ../steam/next-test ]]; then
+    echo 'A test is pending. The everyday launcher does not consume test markers.'
+    exit 1
+fi
+if [[ ! -r ../config/Chiaki/Chiaki.conf || ! -x ./chiaki-go2-arrival.AppImage ]]; then
+    echo 'Lab profile or arrival AppImage unavailable.'
+    exit 1
+fi
+# Use the saved profile, without diagnostic overrides, capture or button logs.
+unset CHIAKI_LAB CHIAKI_LAB_CAPTURE CHIAKI_LAB_FPS CHIAKI_FORCE_STREAM_RES
+unset CHIAKI_LAB_NO_BT CHIAKI_LAB_VIRTUAL_HANDHELD CHIAKI_LAB_PACE_BEFORE_PICK
+unset CHIAKI_LAB_FORCE_FSRCNNX16 CHIAKI_LAB_SOCKET_TIMING CHIAKI_LAB_LARGE_RCVBUF
+export CHIAKI_LAB_PRESENT_MODE=arrival
+exec ./chiaki-go2-arrival.AppImage --appimage-extract-and-run >/dev/null 2>&1
