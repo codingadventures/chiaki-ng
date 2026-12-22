@@ -677,7 +677,6 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		// Connect Steam Deck haptics with a delay to give other potential haptics time to set up
 		if(sdeck)
 		{
-			haptics_handheld++;
 			QTimer::singleShot(STEAMDECK_HAPTIC_CONNECT_DELAY_MS, this, &StreamSession::ConnectSdeckHaptics);
 		}
 #endif
@@ -1178,10 +1177,6 @@ void StreamSession::UpdateGamepads()
 				if(controller_id == bt_haptics_controller_id)
 					StopBtHaptics();
 			}
-			if (!controller->IsHandheld() && !controller->IsSteamVirtualUnmasked())
-			{
-				haptics_handheld++;
-			}
 			controller->Unref();
 		}
 	}
@@ -1201,20 +1196,6 @@ void StreamSession::UpdateGamepads()
 			connect(controller, &Controller::StateChanged, this, &StreamSession::SendFeedbackState);
 			connect(controller, &Controller::MicButtonPush, this, &StreamSession::ToggleMute);
 			controllers[controller_id] = controller;
-			if(controller->IsHandheld())
-			{
-#if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
-				// let sdeck handle haptics bc sdeck works even if Steam is running whereas checking via SDL only works if Steam is not running
-				if(!sdeck)
-					haptics_handheld++;
-#else
-				haptics_handheld++;
-#endif
-			}
-			if (!controller->IsHandheld() && !controller->IsSteamVirtualUnmasked())
-			{
-				haptics_handheld--;
-			}
 			QTimer::singleShot(1000, this, [this, controller_id] {
 				// The controller may have been removed (and released) before this fires
 				// (e.g. a quick disconnect), so re-look it up instead of capturing a raw pointer.
@@ -1243,6 +1224,20 @@ void StreamSession::UpdateGamepads()
 			}
 		}
 	}
+	// A second handheld endpoint must not cancel out an external pad.
+	// Recompute after removals too, so detach/reattach cannot accumulate votes.
+	bool external = false;
+	for(auto controller : controllers)
+		if(!controller->IsHandheld() && !controller->IsSteamVirtualUnmasked())
+			external = true;
+	if(external && haptics_handheld > 0)
+	{
+		// An SDL rumble already in flight could otherwise last another five seconds.
+		for(auto controller : controllers)
+			if(controller->IsHandheld())
+				controller->SetRumble(0, 0);
+	}
+	haptics_handheld = external ? 0 : 1;
 	SendFeedbackState();
 #endif
 }
