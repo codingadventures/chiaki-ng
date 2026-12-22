@@ -204,7 +204,8 @@ bool DualSenseBtHaptics::SendReport(const uint8_t *samples, size_t size)
 #else
 	int written = -1;
 #endif
-	if(written < 0)
+	// Windows HIDAPI may pad to the longest output report on the device.
+	if(written < static_cast<int>(sizeof(report)))
 	{
 		if(consecutive_failures++ == 0)
 			CHIAKI_LOGW(log, "DualSense BT haptics: HID write failed: %s", SDL_GetError());
@@ -212,6 +213,7 @@ bool DualSenseBtHaptics::SendReport(const uint8_t *samples, size_t size)
 		{
 			CHIAKI_LOGE(log, "DualSense BT haptics: %d consecutive write failures, giving up", consecutive_failures);
 			failed = true;
+			emit WriteFailed();
 		}
 		return false;
 	}

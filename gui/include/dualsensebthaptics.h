@@ -54,6 +54,9 @@ class DualSenseBtHaptics : public QObject
 		// Interleaved stereo (L, R) signed 8-bit samples at 3 kHz
 		void PushSamples(const QByteArray &samples);
 
+	signals:
+		void WriteFailed();
+
 	private:
 		void SenderLoop();
 		bool SendReport(const uint8_t *samples, size_t size);

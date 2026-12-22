@@ -1943,10 +1943,11 @@ void StreamSession::ConnectBtHaptics(Controller *controller, int controller_id)
 	bt_haptics_controller_id = controller_id;
 	// The worker is only deleted on its own thread, so capturing it is safe for queued calls
 	DualSenseBtHaptics *worker = bt_haptics;
-	connect(bt_haptics_thread, &QThread::started, worker, [this, worker, hid_path] {
+	const auto generation = ++bt_haptics_generation;
+	connect(bt_haptics_thread, &QThread::started, worker, [this, worker, hid_path, generation] {
 		bool ok = worker->Open(hid_path);
-		QMetaObject::invokeMethod(this, [this, worker, ok] {
-			if(bt_haptics != worker)
+		QMetaObject::invokeMethod(this, [this, generation, ok] {
+			if(bt_haptics_generation != generation)
 				return;
 			if(ok)
 				bt_haptics_active = true;
@@ -1954,22 +1955,19 @@ void StreamSession::ConnectBtHaptics(Controller *controller, int controller_id)
 				StopBtHaptics();
 		}, Qt::QueuedConnection);
 	});
-	connect(this, &StreamSession::BtHapticsPushed, worker, [this, worker](QByteArray samples) {
-		if(!worker->IsOpen())
-			return;
-		worker->PushSamples(samples);
-		if(!worker->IsOpen())
-		{
-			// Device stopped accepting reports: fall back to rumble haptics
-			bt_haptics_active = false;
-			QMetaObject::invokeMethod(this, &StreamSession::StopBtHaptics, Qt::QueuedConnection);
-		}
+	// Writes run on a separate sender thread. It can fail between PushSamples
+	// calls, even when no more samples will arrive. Ignore obsolete workers.
+	connect(worker, &DualSenseBtHaptics::WriteFailed, this, [this, generation] {
+		if(bt_haptics_generation == generation)
+			StopBtHaptics();
 	}, Qt::QueuedConnection);
+	connect(this, &StreamSession::BtHapticsPushed, worker, &DualSenseBtHaptics::PushSamples, Qt::QueuedConnection);
 	bt_haptics_thread->start();
 }
 
 void StreamSession::StopBtHaptics()
 {
+	++bt_haptics_generation;
 	bt_haptics_active = false;
 	bt_haptics_controller_id = -1;
 	if(!bt_haptics_thread)

@@ -289,6 +289,7 @@ class StreamSession : public QObject
 		QThread *bt_haptics_thread = nullptr;
 		DualSenseBtHaptics *bt_haptics = nullptr;
 		int bt_haptics_controller_id = -1;
+		quint64 bt_haptics_generation = 0;
 		bool dualsense_features_enabled = false;
 		std::atomic<bool> bt_haptics_active{false};
 		// Monotonic ms of the last non-silent haptics frame sent over Bluetooth
