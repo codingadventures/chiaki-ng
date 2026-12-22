@@ -85,8 +85,22 @@ CHIAKI_EXPORT int chiaki_launchspec_format(char *buf, size_t buf_size, ChiakiLau
 	else
 		extras[0] = extras[1] = extras[2] = "";
 
+	unsigned width = launch_spec->width, height = launch_spec->height;
+	const char *res = getenv("CHIAKI_FORCE_STREAM_RES");
+	if(chiaki_target_is_ps5(launch_spec->target) && res && *res)
+	{
+		const char *q = res;
+		unsigned w = 0, h = 0;
+		while(*q >= '0' && *q <= '9' && w <= 8192) w = w*10 + (*q++-'0');
+		if(*q++ != 'x') return -1;
+		while(*q >= '0' && *q <= '9' && h <= 8192) h = h*10 + (*q++-'0');
+		if(*q || !w || !h || w > 8192 || h > 8192) return -1;
+		width = w; height = h;
+	}
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB request %u %u %u %u\n",width,height,launch_spec->max_fps,launch_spec->bw_kbps_sent);
 	int written = snprintf(buf, buf_size, launchspec_fmt,
-			launch_spec->width, launch_spec->height, launch_spec->max_fps,
+			width, height, launch_spec->max_fps,
 			launch_spec->bw_kbps_sent, launch_spec->mtu, launch_spec->rtt,
 			extras[0], extras[1], extras[2], handshake_key_b64);
 	if(written < 0 || written >= buf_size)

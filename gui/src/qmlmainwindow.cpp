@@ -5759,6 +5759,8 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
         else {
             confirmVulkanStartup();
             const qint64 submit_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            if (getenv("CHIAKI_LAB"))
+                fprintf(stderr,"LAB submit %lld %lld\n",(long long)submit_begin_us,(long long)submit_us);
             logLatencyStats("pl_swapchain_submit_frame", submit_us - submit_call_begin_us);
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[latency] pl_swapchain_submit_frame_us=" << (submit_us - submit_call_begin_us)
@@ -6807,6 +6809,8 @@ void QmlMainWindow::render()
                 if (backend && backend->zeroCopy())
                     backend->disableZeroCopy();
             }
+            if (getenv("CHIAKI_LAB") && direct_frame.num_planes > 0)
+                fprintf(stderr,"LAB mapped %llu %lld\n",(unsigned long long)chiaki_time_now_monotonic_us(),(long long)incoming->pts);
             av_frame_free(&incoming);
         }
         direct_render_frame = direct_frame;
@@ -7069,6 +7073,8 @@ void QmlMainWindow::render()
     // Submit immediately and let the swapchain / render path enforce pacing.
     auto close_started_frame = [this, timer_owned_playback, present_interval_us, start_frame_us, depth_limit, pending_frame_waiting, pending_overflow_waiting, snapshotQueueDepth, snapshotRenderScheduleState, present_submit_interval_s](bool present) -> bool {
         const qint64 submit_ready_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        if (getenv("CHIAKI_LAB"))
+            fprintf(stderr,"LAB ready %lld %d\n",(long long)submit_ready_us,(int)present);
         const int queue_depth_now = snapshotQueueDepth();
         if (detailedVerboseTelemetryEnabled()) {
             static qint64 last_present_trace_log_us = 0;
@@ -7153,6 +7159,8 @@ void QmlMainWindow::render()
                 else {
                     confirmVulkanStartup();
                     submit_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            if (getenv("CHIAKI_LAB"))
+                fprintf(stderr,"LAB submit %lld %lld\n",(long long)submit_ready_us,(long long)submit_us);
             logLatencyStats("pl_swapchain_submit_frame", submit_us - submit_begin_us);
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[latency] pl_swapchain_submit_frame_us=" << (submit_us - submit_begin_us)

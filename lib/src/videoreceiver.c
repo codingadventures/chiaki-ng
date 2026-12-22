@@ -5,6 +5,8 @@
 #include "../include/chiaki/session.h"
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 // While waiting for a requested IDR frame, request it again this often, in case the request
 // or the IDR frame itself was lost; otherwise the picture would stay frozen
@@ -146,6 +148,7 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 {
 	// old frame?
 	ChiakiSeqNum16 frame_index = packet->frame_index;
+	const uint64_t arrival = chiaki_time_now_monotonic_us();
 	ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
 	if(video_receiver->frame_index_cur >= 0
 		&& chiaki_seq_num_16_lt(frame_index, (ChiakiSeqNum16)video_receiver->frame_index_cur))
@@ -168,6 +171,12 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 
 		ChiakiVideoProfile *profile = video_receiver->profiles + video_receiver->profile_cur;
 		CHIAKI_LOGI(video_receiver->log, "Switched to profile %d, resolution: %ux%u", video_receiver->profile_cur, profile->width, profile->height);
+		if(getenv("CHIAKI_LAB") && profile->header_sz <= 4096)
+		{
+			char hex[8193] = {0};
+			for(size_t i=0; i<profile->header_sz; i++) snprintf(hex+i*2,3,"%02x",profile->header[i]);
+			fprintf(stderr,"LAB header %d %u %u %s\n",video_receiver->profile_cur,profile->width,profile->height,hex);
+		}
 		if(video_receiver->session->video_sample_cb)
 			video_receiver->session->video_sample_cb(profile->header, profile->header_sz, 0, false, video_receiver->session->video_sample_cb_user);
 		if(!chiaki_bitstream_header(&video_receiver->bitstream, profile->header, profile->header_sz))
@@ -198,6 +207,8 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 				CHIAKI_LOGW(video_receiver->log, "Error sending corrupt frame.");
 		}
 
+		if(getenv("CHIAKI_LAB"))
+			fprintf(stderr,"LAB rx %llu %u\n",(unsigned long long)arrival,(unsigned)frame_index);
 		video_receiver->frame_index_cur = frame_index;
 		err = chiaki_frame_processor_alloc_frame(&video_receiver->frame_processor, packet);
 		if(err != CHIAKI_ERR_SUCCESS)
@@ -327,6 +338,8 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 
 	if(succ && video_receiver->session->video_sample_cb)
 	{
+		if(getenv("CHIAKI_LAB"))
+			fprintf(stderr,"LAB flush %d\n",video_receiver->frame_index_cur);
 		bool cb_succ = video_receiver->session->video_sample_cb(frame, frame_size, video_receiver->frames_lost, recovered, video_receiver->session->video_sample_cb_user);
 		chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
 		video_receiver->frames_lost = 0;

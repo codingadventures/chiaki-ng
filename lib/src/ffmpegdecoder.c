@@ -4,6 +4,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
 #include <math.h>
+#include "lab.h"
 
 static enum AVCodecID chiaki_codec_av_codec_id(ChiakiCodec codec)
 {
@@ -34,6 +35,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 		return err;
 	chiaki_mutex_lock(&decoder->mutex);
 	decoder->log = log;
+	const char *lab = getenv("CHIAKI_LAB");
+	decoder->lab_mode = !lab ? 0 : strcmp(lab,"luma") == 0 ? 2 : 1;
+	decoder->lab_count = decoder->lab_last = 0;
+	decoder->lab_w = decoder->lab_h = 0;
+	memset(decoder->lab_prev,0,sizeof(decoder->lab_prev));
 	decoder->frame_available_cb = frame_available_cb;
 	decoder->frame_available_cb_user = frame_available_cb_user;
 	decoder->hdr_enabled = codec == CHIAKI_CODEC_H265_HDR;
@@ -191,6 +197,9 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	packet->data = buf;
 	packet->size = buf_size;
 	packet->pts = decoder->synthetic_packet_pts;
+	if(decoder->lab_mode)
+		fprintf(stderr,"LAB input %llu %lld %d %d\n",(unsigned long long)chiaki_time_now_monotonic_us(),
+			(long long)packet->pts,frames_lost,frame_recovered);
 	packet->dts = decoder->synthetic_packet_pts;
 	packet->duration = synthetic_duration_pts;
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 8, 100)
@@ -212,6 +221,7 @@ send_packet:
 				goto hell;
 			}
 			r = avcodec_receive_frame(decoder->codec_context, frame);
+			if(!r) lab_decoded(decoder,frame,1);
 			av_frame_free(&frame);
 			if(r != 0)
 			{
@@ -263,6 +273,7 @@ CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDec
 		frame_last = frame;
 		frame = next_frame;
 		int r = avcodec_receive_frame(decoder->codec_context, frame);
+		if(!r) lab_decoded(decoder,frame,0);
 		if(r)
 		{
 			if(r != AVERROR(EAGAIN))

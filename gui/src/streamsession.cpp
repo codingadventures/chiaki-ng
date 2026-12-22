@@ -293,6 +293,14 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	// remote connection
 	else
 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileRemotePS5(): settings->GetVideoProfileRemotePS4();
+	if(chiaki_target_is_ps5(target) && getenv("CHIAKI_LAB"))
+	{
+		fprintf(stderr,"LAB settings fps=%u local=%d remote=%d direct=%d vsync=%d audio=%u hw=%s\n",
+			video_profile.max_fps,(int)settings->GetFPSLocalPS5(),(int)settings->GetFPSRemotePS5(),
+			settings->GetDirectFrameMapping(),settings->GetVSyncEnabled(),settings->GetAudioBufferSize(),hw_decoder.toUtf8().constData());
+		const int fps = qEnvironmentVariableIntValue("CHIAKI_LAB_FPS");
+		if(fps == 30 || fps == 60) video_profile.max_fps = fps;
+	}
 	this->target = target;
 	this->nickname = std::move(nickname);
 	this->host = std::move(host);
@@ -1193,6 +1201,10 @@ void StreamSession::UpdateGamepads()
 				continue;
 			}
 			CHIAKI_LOGI(log.GetChiakiLog(), "Controller %d opened: \"%s\"", controller_id, controller->GetName().toLocal8Bit().constData());
+			if(getenv("CHIAKI_LAB"))
+				fprintf(stderr,"LAB pad %d %s handheld=%d virtual=%d unmasked=%d\n",controller_id,
+					controller->GetVIDPIDString().toUtf8().constData(),controller->IsHandheld(),
+					controller->IsSteamVirtual(),controller->IsSteamVirtualUnmasked());
 			connect(controller, &Controller::StateChanged, this, &StreamSession::SendFeedbackState);
 			connect(controller, &Controller::MicButtonPush, this, &StreamSession::ToggleMute);
 			controllers[controller_id] = controller;
@@ -1917,7 +1929,7 @@ void StreamSession::ConnectHaptics()
 
 void StreamSession::ConnectBtHaptics(Controller *controller, int controller_id)
 {
-	if(!dualsense_features_enabled || bt_haptics_thread)
+	if(qEnvironmentVariableIsSet("CHIAKI_LAB_NO_BT") || !dualsense_features_enabled || bt_haptics_thread)
 		return;
 	QString hid_path = controller->GetHidPath();
 	if(hid_path.isEmpty())
@@ -2332,6 +2344,8 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		bool nonsilent = chiaki_dualsense_bt_haptics_convert(reinterpret_cast<int8_t *>(samples.data()), pcm.constData(), sample_count, haptic_override);
 		if(nonsilent)
 			bt_haptics_last_nonsilent_ms = chiaki_time_now_monotonic_ms();
+		if(getenv("CHIAKI_LAB"))
+			fprintf(stderr,"LAB haptic %llu %zu %d\n",(unsigned long long)chiaki_time_now_monotonic_us(),sample_count,(int)nonsilent);
 		emit BtHapticsPushed(samples);
 		return;
 	}

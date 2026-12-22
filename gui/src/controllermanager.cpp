@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include <controllermanager.h>
+#include <chiaki/time.h>
 
 #include <QCoreApplication>
 #include <QByteArray>
@@ -398,6 +399,12 @@ Controller::Controller(int device_id, ControllerManager *manager)
 			auto controller_id = QPair<uint16_t, uint16_t>(SDL_GameControllerGetVendor(controller), SDL_GameControllerGetProduct(controller));
 			is_dualsense = chiaki_dualsense_controller_ids.contains(controller_id);
 			is_handheld = chiaki_handheld_controller_ids.contains(controller_id);
+#if SDL_VERSION_ATLEAST(2,24,0)
+			if(getenv("CHIAKI_LAB"))
+				fprintf(stderr,"LAB caps %d rumble=%d trigger_rumble=%d path=%s\n",device_id,
+					SDL_GameControllerHasRumble(controller), SDL_GameControllerHasRumbleTriggers(controller),
+					GetHidPath().toUtf8().constData());
+#endif
 			is_dualsense_edge = chiaki_dualsense_edge_controller_ids.contains(controller_id);
 			firmware_version = SDL_GameControllerGetFirmwareVersion(controller);
 			SDL_Joystick *js = SDL_GameControllerGetJoystick(controller);
@@ -413,6 +420,9 @@ Controller::Controller(int device_id, ControllerManager *manager)
 #else
 			is_steam_virtual = chiaki_steam_virtual_controller_ids.contains(guid_controller_id);
 			is_steam_virtual_unmasked = chiaki_steam_virtual_controller_ids.contains(controller_id);
+			// Lab only. A virtual controller has no reliable physical identity.
+			if(is_steam_virtual_unmasked && qEnvironmentVariableIntValue("CHIAKI_LAB_VIRTUAL_HANDHELD") == 1)
+				is_handheld = true;
 #endif
 			break;
 		}
@@ -841,7 +851,10 @@ void Controller::SetDualSenseRumble(uint8_t left, uint8_t right)
 	state.rgucUnknown1[4] = manager->GetDualSenseIntensity();
 	state.ucEnableBits2 |= 0x40;
 	state.ucEnableBits1 |= 0x02;
-	SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	int rc = SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB effect %llu %d %u %u %d\n",(unsigned long long)chiaki_time_now_monotonic_us(),GetDeviceID(),
+			(unsigned)state.ucEnableBits1,(unsigned)state.ucEnableBits2,rc);
 #endif
 }
 
@@ -858,7 +871,10 @@ void Controller::StopDualSenseRumbleForHaptics()
 	SDL_zero(state);
 	state.rgucUnknown1[4] = manager->GetDualSenseIntensity();
 	state.ucEnableBits2 |= 0x40;
-	SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	int rc = SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB effect %llu %d %u %u %d\n",(unsigned long long)chiaki_time_now_monotonic_us(),GetDeviceID(),
+			(unsigned)state.ucEnableBits1,(unsigned)state.ucEnableBits2,rc);
 #endif
 }
 
@@ -870,7 +886,11 @@ void Controller::SetRumble(uint8_t left, uint8_t right)
 	if(is_dualsense || is_dualsense_edge)
 		SetDualSenseRumble(left, right);
 	else
-		SDL_GameControllerRumble(controller, (uint16_t)left << 8, (uint16_t)right << 8, 5000);
+	{
+		int rc = SDL_GameControllerRumble(controller, (uint16_t)left << 8, (uint16_t)right << 8, 5000);
+		if(getenv("CHIAKI_LAB"))
+			fprintf(stderr,"LAB rumble %d %u %u %d\n",GetDeviceID(),(unsigned)left,(unsigned)right,rc);
+	}
 #endif
 }
 
@@ -906,7 +926,10 @@ void Controller::SetTriggerEffects(uint8_t type_left, const uint8_t *data_left, 
 	SDL_memcpy(state.rgucLeftTriggerEffect + 1, data_left, 10);
 	state.rgucRightTriggerEffect[0] = type_right;
 	SDL_memcpy(state.rgucRightTriggerEffect + 1, data_right, 10);
-	SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	int rc = SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB effect %llu %d %u %u %d\n",(unsigned long long)chiaki_time_now_monotonic_us(),GetDeviceID(),
+			(unsigned)state.ucEnableBits1,(unsigned)state.ucEnableBits2,rc);
 #endif
 }
 
@@ -928,7 +951,10 @@ void Controller::SetDualsenseMic(bool on)
 		state.ucMicLightMode = 0x00;
 		state.ucAudioMuteBits = 0x00;
 	}
-	SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	int rc = SDL_GameControllerSendEffect(controller, &state, sizeof(state));
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB effect %llu %d %u %u %d\n",(unsigned long long)chiaki_time_now_monotonic_us(),GetDeviceID(),
+			(unsigned)state.ucEnableBits1,(unsigned)state.ucEnableBits2,rc);
 #endif
 }
 
@@ -940,7 +966,11 @@ void Controller::SetHapticRumble(uint16_t left, uint16_t right)
 	if(is_dualsense || is_dualsense_edge)
 		SetDualSenseRumble(left >> 8, right >> 8);
 	else
-		SDL_GameControllerRumble(controller, left, right, 5000);
+	{
+		int rc = SDL_GameControllerRumble(controller, left, right, 5000);
+		if(getenv("CHIAKI_LAB"))
+			fprintf(stderr,"LAB rumble %d %u %u %d\n",GetDeviceID(),(unsigned)left,(unsigned)right,rc);
+	}
 #endif
 }
 

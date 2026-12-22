@@ -3,6 +3,7 @@
 #include <dualsensebthaptics.h>
 
 #include <QtGlobal>
+#include <chiaki/time.h>
 
 #include <algorithm>
 #include <chrono>
@@ -110,6 +111,9 @@ void DualSenseBtHaptics::Close()
 	SDL_hid_exit();
 #endif
 	dev = nullptr;
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB btclose %llu %llu %llu\n",(unsigned long long)stat_reports,
+			(unsigned long long)stat_underruns,(unsigned long long)stat_dropped_bytes);
 	CHIAKI_LOGI(log, "DualSense BT haptics: closed %s (reports sent %llu, playback gaps %llu, dropped %llu ms of backlog)",
 		path.toUtf8().constData(), (unsigned long long)stat_reports, (unsigned long long)stat_underruns,
 		(unsigned long long)(stat_dropped_bytes / DS_BT_HAPTICS_FRAME_BYTES * 1000 / DS_BT_HAPTICS_SAMPLE_RATE));
@@ -175,6 +179,8 @@ void DualSenseBtHaptics::SenderLoop()
 		}
 
 		size_t n = std::min(report_bytes, queue.size());
+		if(n < report_bytes && getenv("CHIAKI_LAB"))
+			fprintf(stderr,"LAB padbytes %zu\n",report_bytes-n);
 		std::copy(queue.begin(), queue.begin() + (std::ptrdiff_t)n, block.begin());
 		std::fill(block.begin() + (std::ptrdiff_t)n, block.end(), 0);
 		queue.erase(queue.begin(), queue.begin() + (std::ptrdiff_t)n);
@@ -200,7 +206,12 @@ bool DualSenseBtHaptics::SendReport(const uint8_t *samples, size_t size)
 	packet_counter += double_block ? 2 : 1;
 
 #if SDL_VERSION_ATLEAST(2, 0, 18)
+	const auto start = chiaki_time_now_monotonic_us();
 	int written = SDL_hid_write(dev, report, sizeof(report));
+	const auto end = chiaki_time_now_monotonic_us();
+	if(getenv("CHIAKI_LAB"))
+		fprintf(stderr,"LAB write %llu %llu %u %d %u\n",(unsigned long long)start,
+			(unsigned long long)(end-start),report[1] >> 4,written,double_block ? 64u : 32u);
 #else
 	int written = -1;
 #endif
