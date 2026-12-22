@@ -1,5 +1,6 @@
 #pragma once
 
+#include "presentstats.h"
 #include "streamsession.h"
 #include "settings.h"
 
@@ -67,6 +68,11 @@ class QmlMainWindow : public QWindow
     Q_PROPERTY(int runtimeRendererBackend READ runtimeRendererBackend CONSTANT)
     Q_PROPERTY(double queueDepthAverage READ queueDepthAverage NOTIFY queueDepthAverageChanged)
     Q_PROPERTY(double pendingFrameAge READ pendingFrameAge NOTIFY pendingFrameAgeChanged)
+    Q_PROPERTY(double appDelayMs READ appDelayMs NOTIFY presentStatsChanged)
+    Q_PROPERTY(double appDelayP95Ms READ appDelayP95Ms NOTIFY presentStatsChanged)
+    Q_PROPERTY(double pacingWaitMs READ pacingWaitMs NOTIFY presentStatsChanged)
+    Q_PROPERTY(double skippedFramesPercent READ skippedFramesPercent NOTIFY presentStatsChanged)
+    Q_PROPERTY(QString presentModeName READ presentModeName NOTIFY presentStatsChanged)
 
 public:
     enum class UpdateRequestReason {
@@ -127,6 +133,13 @@ public:
 
     double queueDepthAverage() const;
     double pendingFrameAge() const;
+    bool directFrameMapping() const { return bypass_frame_queue; }
+    bool presentStatsValid() const { return present_stats_snapshot.valid; }
+    double appDelayMs() const { return present_stats_snapshot.delay_us / 1000.0; }
+    double appDelayP95Ms() const { return present_stats_snapshot.delay_p95_us / 1000.0; }
+    double pacingWaitMs() const { return present_stats_snapshot.pacing_us / 1000.0; }
+    double skippedFramesPercent() const { return present_stats_snapshot.skipped_percent; }
+    QString presentModeName() const;
     QString describePlaceboDiscardReason(qint64 now_us) const;
 
     bool amdCard() const;
@@ -165,7 +178,7 @@ public slots:
     void updateVSync();
     void updateVulkanDeferredSwap();
     void show();
-    void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
+    void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0, qint64 decoded_us = 0);
 
     AVBufferRef *vulkanHwDeviceCtx();
 
@@ -180,6 +193,7 @@ signals:
     void directStreamChanged();
     void queueDepthAverageChanged();
     void pendingFrameAgeChanged();
+    void presentStatsChanged();
     void loadingTransitionCompleteChanged();
     void statsOverlayActiveChanged();
 
@@ -207,6 +221,8 @@ private:
     void handleBufferedPlaybackWake(qint64 timer_fire_us);
     void completeStartupVideoVisibility(quint64 generation);
     bool throttleFramePresentation(double interval_s);
+    void noteDirectFrameSubmitted(qint64 submit_us, qint64 pacing_us);
+    void updatePresentStats();
     void handleDeferredPresentWake(qint64 timer_fire_us);
     bool enqueueDeferredSwap(qint64 submit_begin_us,
                              int queue_depth_at_submit,
@@ -292,6 +308,11 @@ private:
     bool bypass_frame_queue = true;
     QMutex direct_frame_mutex;
     AVFrame *direct_pending_frame = nullptr;
+    qint64 direct_pending_decoded_us = 0; // guarded by direct_frame_mutex
+    QAtomicInteger<qint64> direct_frame_decoded_us = 0; // mapped frame, zero once submitted
+    PresentStats present_stats;
+    PresentStats::Snapshot present_stats_snapshot; // GUI thread only
+    QAtomicInteger<int> lab_active_mode = 0;
     struct pl_frame direct_frame = {};
     QAtomicInteger<int> direct_frame_reset = 0;
     uint64_t ts_start = 0;

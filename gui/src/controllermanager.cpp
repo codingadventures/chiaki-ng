@@ -209,13 +209,15 @@ void ControllerManager::UpdateAvailableControllers()
 {
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	QSet<SDL_JoystickID> current_controllers;
+	QSet<SDL_JoystickID> steam_dualsense;
+	bool direct_dualsense = false;
 	for(int i=0; i<SDL_NumJoysticks(); i++)
 	{
 		if(!SDL_IsGameController(i))
 			continue;
 
 		// We'll try to identify pads with Motion Control
-		SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_JoystickOpen(i));
+		SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(i);
 		char guid_str[256];
 		SDL_JoystickGetGUIDString(guid, guid_str, sizeof(guid_str));
 
@@ -231,11 +233,40 @@ void ControllerManager::UpdateAvailableControllers()
 			}
 		}
 
-		current_controllers.insert(SDL_JoystickGetDeviceInstanceID(i));
+		const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+		if(id < 0)
+			continue;
+#if defined(Q_OS_LINUX) && SDL_VERSION_ATLEAST(2, 24, 0)
+		// Steam reports Sony's VID/PID even for a virtual Xbox device. Only
+		// deduplicate the lab's single DualSense when HIDAPI can open it.
+		if(qEnvironmentVariableIsSet("CHIAKI_LAB_GO2") &&
+				SDL_JoystickGetDeviceVendor(i) == 0x054c && SDL_JoystickGetDeviceProduct(i) == 0x0ce6)
+		{
+			Uint16 vendor = 0, product = 0;
+			SDL_GetJoystickGUIDInfo(guid, &vendor, &product, nullptr, nullptr);
+			if(chiaki_steam_virtual_controller_ids.contains(qMakePair(vendor, product)))
+				steam_dualsense.insert(id);
+			else if(QByteArray(SDL_JoystickPathForIndex(i)).startsWith("/dev/hidraw"))
+			{
+				// Reuse an existing handle on hotplug instead of acquiring a leaked reference.
+				if(auto pad = SDL_GameControllerOpen(i))
+				{
+					direct_dualsense = true;
+					SDL_GameControllerClose(pad);
+				}
+			}
+		}
+#endif
+		current_controllers.insert(id);
 	}
 
+	if(direct_dualsense)
+		current_controllers.subtract(steam_dualsense);
 	if(current_controllers != available_controllers)
 	{
+		if(qEnvironmentVariableIsSet("CHIAKI_LAB_GO2"))
+			fprintf(stderr, "LAB route active=%d direct=%d skipped=%d\n", int(current_controllers.size()),
+				int(direct_dualsense), direct_dualsense ? int(steam_dualsense.size()) : 0);
 		available_controllers = std::move(current_controllers);
 		emit AvailableControllersUpdated();
 	}
@@ -257,6 +288,7 @@ void ControllerManager::HandleEvents()
 		{
 			case SDL_JOYDEVICEADDED:
 			case SDL_JOYDEVICEREMOVED:
+			case SDL_CONTROLLERDEVICEREMAPPED:
 				UpdateAvailableControllers();
 				break;
 			case SDL_AUDIODEVICEADDED:
@@ -333,7 +365,7 @@ void ControllerManager::ControllerEvent(SDL_Event event)
 		default:
 			return;
 	}
-	if(!open_controllers.contains(device_id))
+	if(!available_controllers.contains(device_id) || !open_controllers.contains(device_id))
 		return;
 	if(creating_controller_mapping && start_updating_mapping)
 	{
@@ -359,6 +391,11 @@ Controller *ControllerManager::OpenController(int device_id)
 	if(!controller)
 	{
 		controller = new Controller(device_id, this);
+		if(!controller->IsConnected())
+		{
+			delete controller;
+			return nullptr;
+		}
 		open_controllers[device_id] = controller;
 	}
 	controller->Ref();
@@ -389,6 +426,8 @@ Controller::Controller(int device_id, ControllerManager *manager)
 		if(SDL_JoystickGetDeviceInstanceID(i) == device_id)
 		{
 			controller = SDL_GameControllerOpen(i);
+			if(!controller)
+				break;
 #if SDL_VERSION_ATLEAST(2, 0, 14)
 			if(SDL_GameControllerHasSensor(controller, SDL_SENSOR_ACCEL))
 				SDL_GameControllerSetSensorEnabled(controller, SDL_SENSOR_ACCEL, SDL_TRUE);
@@ -420,6 +459,9 @@ Controller::Controller(int device_id, ControllerManager *manager)
 #else
 			is_steam_virtual = chiaki_steam_virtual_controller_ids.contains(guid_controller_id);
 			is_steam_virtual_unmasked = chiaki_steam_virtual_controller_ids.contains(controller_id);
+			// The SteamOS handheld is distinct from other 28de:11ff endpoints.
+			if(is_steam_virtual && controller_id == qMakePair(Uint16(0x28de), Uint16(0x12fb)))
+				is_handheld = true;
 			// Lab only. A virtual controller has no reliable physical identity.
 			if(is_steam_virtual_unmasked && qEnvironmentVariableIntValue("CHIAKI_LAB_VIRTUAL_HANDHELD") == 1)
 				is_handheld = true;
@@ -492,6 +534,9 @@ void Controller::UpdateState(SDL_Event event)
 		case SDL_CONTROLLERBUTTONUP:
 			if(!HandleButtonEvent(event.cbutton))
 				return;
+			if(qEnvironmentVariableIsSet("CHIAKI_LAB_GO2"))
+				fprintf(stderr, "LAB button %llu %d %d %u\n", (unsigned long long)chiaki_time_now_monotonic_us(), id,
+					int(event.type == SDL_CONTROLLERBUTTONDOWN), SDL_GetTicks() - event.cbutton.timestamp);
 			break;
 		case SDL_CONTROLLERAXISMOTION:
 			if(!HandleAxisEvent(event.caxis))

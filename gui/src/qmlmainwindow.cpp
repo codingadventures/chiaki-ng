@@ -168,6 +168,10 @@ public:
         valueFont.setBold(true);
 
         bitrateRow = makeRow(tr("Mbps"), QColor(QStringLiteral("#00a7ff")), titleFont, valueFont, bitrateValue);
+        appDelayRow = makeRow(tr("app delay now / p95"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, appDelayValue);
+        pacingRow = makeRow(tr("pacing wait"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, pacingValue);
+        skippedRow = makeRow(tr("skipped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, skippedValue);
+        modeRow = makeRow(tr("timing mode"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, modeValue);
         queueRow = makeRow(tr("queue depth avg"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, queueDepthValue);
         pendingRow = makeRow(tr("pending frame age"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, pendingAgeValue);
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
@@ -179,6 +183,7 @@ public:
         connect(owner, &QmlMainWindow::queueDepthAverageChanged, this, &StatsOverlayWidget::refresh);
         connect(owner, &QmlMainWindow::pendingFrameAgeChanged, this, &StatsOverlayWidget::refresh);
         connect(owner, &QmlMainWindow::droppedFramesChanged, this, &StatsOverlayWidget::refresh);
+        connect(owner, &QmlMainWindow::presentStatsChanged, this, &StatsOverlayWidget::refresh);
         if (backend) {
             connect(backend, &QmlBackend::sessionChanged, this, [this](StreamSession *s) {
                 setSession(s);
@@ -250,9 +255,22 @@ public:
         else
             bitrateValue->clear();
 
-        queueRow->setVisible(true);
+        // Direct mapping bypasses the queue, so its two rows would always read 0 there.
+        const bool direct = owner && owner->directFrameMapping();
+        const bool timed = direct && owner->presentStatsValid();
+        const QString none = QStringLiteral("-");
+        appDelayRow->setVisible(direct);
+        appDelayValue->setText(timed ? tr("%1 / %2 ms").arg(owner->appDelayMs(), 0, 'f', 1).arg(owner->appDelayP95Ms(), 0, 'f', 1) : none);
+        pacingRow->setVisible(direct);
+        pacingValue->setText(timed ? tr("%1 ms").arg(owner->pacingWaitMs(), 0, 'f', 1) : none);
+        skippedRow->setVisible(direct);
+        skippedValue->setText(timed ? QStringLiteral("%1%").arg(owner->skippedFramesPercent(), 0, 'f', 1) : none);
+        modeRow->setVisible(direct);
+        modeValue->setText(owner ? owner->presentModeName() : QString());
+
+        queueRow->setVisible(!direct);
         queueDepthValue->setText(QString::number(owner ? owner->queueDepthAverage() : 0.0, 'f', 1));
-        pendingRow->setVisible(true);
+        pendingRow->setVisible(!direct);
         pendingAgeValue->setText(tr("%1 ms").arg((owner ? owner->pendingFrameAge() : 0.0) * 1000.0, 0, 'f', 0));
 
         packetLossRow->setVisible(hasSession);
@@ -279,12 +297,20 @@ private:
     QPointer<QmlBackend> backend;
     QPointer<StreamSession> current_session;
     QWidget *bitrateRow = nullptr;
+    QWidget *appDelayRow = nullptr;
+    QWidget *pacingRow = nullptr;
+    QWidget *skippedRow = nullptr;
+    QWidget *modeRow = nullptr;
     QWidget *queueRow = nullptr;
     QWidget *pendingRow = nullptr;
     QWidget *packetLossRow = nullptr;
     QWidget *droppedFramesRow = nullptr;
     QWidget *lostFramesRow = nullptr;
     QLabel *bitrateValue = nullptr;
+    QLabel *appDelayValue = nullptr;
+    QLabel *pacingValue = nullptr;
+    QLabel *skippedValue = nullptr;
+    QLabel *modeValue = nullptr;
     QLabel *queueDepthValue = nullptr;
     QLabel *pendingAgeValue = nullptr;
     QLabel *packetLossValue = nullptr;
@@ -2733,6 +2759,43 @@ int QmlMainWindow::droppedFrames() const
     return dropped_frames;
 }
 
+QString QmlMainWindow::presentModeName() const
+{
+    switch (lab_active_mode.loadAcquire()) {
+    case 1: return QStringLiteral("low delay");
+    case 2: return QStringLiteral("arrival");
+    default: return QStringLiteral("usual");
+    }
+}
+
+void QmlMainWindow::noteDirectFrameSubmitted(qint64 submit_us, qint64 pacing_us)
+{
+    // Zero on redraws of a picture that was already submitted, and on the warm-up frame.
+    const qint64 decoded_us = direct_frame_decoded_us.fetchAndStoreAcquire(0);
+    if (decoded_us > 0)
+        present_stats.frameSubmitted(submit_us, submit_us - decoded_us, pacing_us);
+}
+
+void QmlMainWindow::updatePresentStats()
+{
+    if (!bypass_frame_queue)
+        return;
+    if (stream_session_active.loadAcquire() == 0) {
+        if (present_stats_snapshot.valid) {
+            present_stats_snapshot = {};
+            emit presentStatsChanged();
+        }
+        return;
+    }
+    const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+    present_stats_snapshot = present_stats.snapshot(now_us);
+    if (getenv("CHIAKI_LAB") && present_stats_snapshot.valid)
+        fprintf(stderr, "LAB overlay %lld %lld %lld %lld %d\n", (long long)now_us,
+            (long long)present_stats_snapshot.delay_us, (long long)present_stats_snapshot.delay_p95_us,
+            (long long)present_stats_snapshot.pacing_us, qRound(present_stats_snapshot.skipped_percent * 100.0));
+    emit presentStatsChanged();
+}
+
 void QmlMainWindow::increaseDroppedFrames()
 {
     dropped_frames_current.fetchAndAddRelaxed(1);
@@ -3003,7 +3066,7 @@ bool QmlMainWindow::configuredFrameMixerEnabledForScheduling() const
     return frame_mixer_config(settings) != nullptr;
 }
 
-void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us)
+void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us, qint64 decoded_us)
 {
     const qint64 present_entry_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (decoder_delivery_us > 0 && present_entry_us >= decoder_delivery_us) {
@@ -3026,9 +3089,14 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
             if (direct_pending_frame) {
                 av_frame_free(&direct_pending_frame);
                 dropped_frames_current.fetchAndAddRelaxed(1);
+                if (direct_pending_decoded_us > 0)
+                    present_stats.frameSkipped(present_entry_us);
             }
             direct_pending_frame = frame.frame;
+            direct_pending_decoded_us = decoded_us;
         }
+        if (decoded_us > 0)
+            present_stats.frameDecoded(present_entry_us);
         if (!startup_warmup_frame_active)
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
         scheduleUpdate(false, UpdateRequestReason::PendingFrame);
@@ -5322,6 +5390,11 @@ renderer_backend_ready:
         }
     });
 
+    QTimer *present_stats_timer = new QTimer(this);
+    present_stats_timer->setInterval(500);
+    connect(present_stats_timer, &QTimer::timeout, this, &QmlMainWindow::updatePresentStats);
+    present_stats_timer->start();
+
     this->renderparams_opts = pl_options_alloc(this->placebo_log);
     pl_options_reset(this->renderparams_opts, &pl_render_high_quality_params);
     this->renderparams_changed = true;
@@ -5738,6 +5811,7 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
     if (submit_begin_local_us >= submit_begin_us)
         logLatencyStats("submit_queue_delay", submit_begin_local_us - submit_begin_us);
 
+    qint64 lab_pacing_us = 0;
     if (present_submit_interval_us > 0) {
         const bool backpressure_active = queue_depth_at_submit >= qMax(2, depth_limit - 1) || pending_frame_waiting;
         const double pace_multiplier = pending_overflow_waiting
@@ -5747,6 +5821,7 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
         const qint64 pace_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         throttleFramePresentation(paced_interval_s);
         const qint64 pace_end_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        lab_pacing_us = pace_end_us - pace_begin_us;
         if (pace_end_us >= pace_begin_us)
             logLatencyStats("submit_pacing_wait", pace_end_us - pace_begin_us);
     }
@@ -5754,13 +5829,19 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
     const qint64 submit_call_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     {
         QMutexLocker locker(&placebo_swapchain_mutex);
+        const auto lab_locked = chiaki_time_now_monotonic_us();
         if (!pl_swapchain_submit_frame(placebo_swapchain))
             qCWarning(chiakiGui) << "Failed to submit Placebo frame on deferred thread!";
         else {
             confirmVulkanStartup();
             const qint64 submit_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-            if (getenv("CHIAKI_LAB"))
-                fprintf(stderr,"LAB submit %lld %lld\n",(long long)submit_begin_us,(long long)submit_us);
+            noteDirectFrameSubmitted(submit_us, lab_pacing_us);
+            if (getenv("CHIAKI_LAB")) {
+                fprintf(stderr,"LAB submit %lld %lld\nLAB pace %lld 1 %lld %lld %lld %lld\n",
+                    (long long)submit_begin_us, (long long)submit_us, (long long)submit_begin_us,
+                    (long long)(submit_begin_local_us - submit_begin_us), (long long)lab_pacing_us,
+                    (long long)(lab_locked - submit_call_begin_us), (long long)(submit_us - lab_locked));
+            }
             logLatencyStats("pl_swapchain_submit_frame", submit_us - submit_call_begin_us);
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[latency] pl_swapchain_submit_frame_us=" << (submit_us - submit_call_begin_us)
@@ -5801,6 +5882,8 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
             pl_swapchain_swap_buffers(placebo_swapchain);
 
             const qint64 swap_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            if (getenv("CHIAKI_LAB"))
+                fprintf(stderr, "LAB swap %lld %lld\n", (long long)swap_us, (long long)(swap_us - present_swap_begin_us));
             logSwapInterval(swap_us);
             this->last_swap_return_us.storeRelease(swap_us);
             this->last_present_complete_us.storeRelease(swap_us);
@@ -6050,6 +6133,36 @@ void QmlMainWindow::createSwapchain()
         << " swapchain_depth=" << swapchain_depth
         << " present_vsync_enabled=" << (present_vsync_enabled ? 1 : 0)
         << " created=" << (placebo_swapchain ? 1 : 0);
+    if (getenv("CHIAKI_LAB") && placebo_swapchain) {
+        // libplacebo silently swaps an unsupported mode for FIFO, so selected_mode above can be
+        // wrong. Repeat its check on the surface to log the mode really in use.
+        auto get_modes = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
+            placebo_vk_inst->get_proc_addr(placebo_vk_inst->instance, "vkGetPhysicalDeviceSurfacePresentModesKHR"));
+        auto mode_name = [](VkPresentModeKHR mode) -> QByteArray {
+            switch (mode) {
+            case VK_PRESENT_MODE_IMMEDIATE_KHR: return "IMMEDIATE";
+            case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX";
+            case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
+            case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO_RELAXED";
+            default: return QByteArray::number(static_cast<int>(mode));
+            }
+        };
+        uint32_t count = 0;
+        QVector<VkPresentModeKHR> modes;
+        if (get_modes && get_modes(placebo_vulkan->phys_device, surface, &count, nullptr) == VK_SUCCESS) {
+            modes.resize(count);
+            if (get_modes(placebo_vulkan->phys_device, surface, &count, modes.data()) != VK_SUCCESS)
+                count = 0;
+            modes.resize(count);
+        }
+        QByteArrayList supported;
+        for (VkPresentModeKHR mode : std::as_const(modes))
+            supported << mode_name(mode);
+        const QByteArray actual = modes.isEmpty() ? QByteArray("unknown")
+            : mode_name(modes.contains(swapchain_params.present_mode) ? swapchain_params.present_mode : VK_PRESENT_MODE_FIFO_KHR);
+        fprintf(stderr, "LAB presentmode actual=%s requested=%s supported=%s\n", actual.constData(),
+            settings->GetVSyncEnabled() ? "FIFO" : "IMMEDIATE", supported.join(',').constData());
+    }
     if (!placebo_swapchain) {
         vk_funcs.vkDestroySurfaceKHR(placebo_vk_inst->instance, surface, nullptr);
         surface = VK_NULL_HANDLE;
@@ -6777,6 +6890,41 @@ void QmlMainWindow::render()
     const int depth_limit = effectiveQueueDepthLimit();
     enum pl_queue_status queue_status;
     bool kept_frame_enqueued = false;
+    // Lab experiment: spend the pacing wait before picking the newest direct frame, so the
+    // frame does not age while we sleep. Queue mode and deferred swap keep their own pacing.
+    static const bool lab_pace_before_pick_requested = qgetenv("CHIAKI_LAB_PACE_BEFORE_PICK") == "1";
+    // Lab experiment: submit each direct frame as soon as it arrives, with no frame rate throttle.
+    // The swapchain and its present mode are untouched. Takes precedence over the option above.
+    static const bool lab_arrival_requested = []() {
+        const QByteArray mode = qgetenv("CHIAKI_LAB_PRESENT_MODE");
+        if (!mode.isEmpty() && mode != "arrival")
+            qCWarning(chiakiGui) << "Ignoring unknown CHIAKI_LAB_PRESENT_MODE" << mode;
+        return mode == "arrival";
+    }();
+    const bool lab_arrival = lab_arrival_requested && stream_active && bypass_frame_queue;
+    const bool lab_pace_before_pick = lab_pace_before_pick_requested && !lab_arrival && stream_active && bypass_frame_queue &&
+        !(render_backend == RenderBackend::Vulkan && vulkan_deferred_swap_enabled);
+    const int lab_mode = lab_arrival ? 2 : lab_pace_before_pick ? 1 : 0;
+    lab_active_mode.storeRelease(lab_mode);
+    qint64 lab_prepick_wait_us = 0;
+    if (getenv("CHIAKI_LAB")) {
+        static int lab_logged_mode = -1;
+        if (stream_active && lab_logged_mode != lab_mode) {
+            lab_logged_mode = lab_mode;
+            fprintf(stderr, "LAB pacemode %d\n", lab_logged_mode);
+        }
+    }
+    if (lab_pace_before_pick) {
+        const double pace_multiplier = pending_overflow_waiting
+            ? 0.80
+            : (present_backpressure_active.loadAcquire() != 0 ? 0.90 : 1.0);
+        const qint64 wait_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        throttleFramePresentation(present_submit_interval_s * pace_multiplier);
+        const qint64 wait_end_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        lab_prepick_wait_us = wait_end_us - wait_begin_us;
+        if (getenv("CHIAKI_LAB"))
+            fprintf(stderr, "LAB prepick %lld %lld\n", (long long)wait_end_us, (long long)lab_prepick_wait_us);
+    }
     const qint64 queue_update_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     int queue_depth_before_update = -1;
     quint64 frame_mix_resets = 0;
@@ -6786,15 +6934,18 @@ void QmlMainWindow::render()
     const std::remove_cv_t<std::remove_pointer_t<decltype(pl_frame_mix::timestamps)>> direct_timestamps[] = { 0 };
     if (bypass_frame_queue) {
         AVFrame *incoming = nullptr;
+        qint64 incoming_decoded_us = 0;
         bool reset_direct_frame = false;
         {
             QMutexLocker locker(&direct_frame_mutex);
             std::swap(incoming, direct_pending_frame);
+            std::swap(incoming_decoded_us, direct_pending_decoded_us);
             reset_direct_frame = direct_frame_reset.fetchAndStoreRelaxed(0) != 0;
         }
         if (reset_direct_frame) {
             pl_unmap_avframe(placeboGpu(), &direct_frame);
             direct_frame = {};
+            direct_frame_decoded_us.storeRelease(0);
         }
         if (incoming) {
             pl_unmap_avframe(placeboGpu(), &direct_frame);
@@ -6811,6 +6962,14 @@ void QmlMainWindow::render()
             }
             if (getenv("CHIAKI_LAB") && direct_frame.num_planes > 0)
                 fprintf(stderr,"LAB mapped %llu %lld\n",(unsigned long long)chiaki_time_now_monotonic_us(),(long long)incoming->pts);
+            const bool incoming_mapped = direct_frame.num_planes > 0;
+            // Either the previous picture never reached a submit, or this one never will.
+            const qint64 unsubmitted_us = direct_frame_decoded_us.fetchAndStoreAcquire(incoming_mapped ? incoming_decoded_us : 0);
+            const qint64 stats_now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            if (unsubmitted_us > 0)
+                present_stats.frameSkipped(stats_now_us);
+            if (!incoming_mapped && incoming_decoded_us > 0)
+                present_stats.frameSkipped(stats_now_us);
             av_frame_free(&incoming);
         }
         direct_render_frame = direct_frame;
@@ -6978,7 +7137,9 @@ void QmlMainWindow::render()
     }
     const qint64 last_present_complete_us = this->last_present_complete_us.loadAcquire();
     if (last_present_complete_us > 0 && start_frame_begin_us >= last_present_complete_us) {
-        const qint64 swap_to_start_gap_us = start_frame_begin_us - last_present_complete_us;
+        // The deliberate wait is not render cost. Counting it would make the pacer wake too early.
+        const qint64 swap_to_start_gap_us =
+            qMax<qint64>(0, start_frame_begin_us - last_present_complete_us - lab_prepick_wait_us);
         logSwapToStartGapStats(start_frame_begin_us, start_frame_begin_us - last_present_complete_us);
         const bool update_swap_to_start_gap_estimate = !pending_frame_waiting &&
             queue_depth_before_start < depth_limit &&
@@ -7032,6 +7193,8 @@ void QmlMainWindow::render()
     swapchain_start_failures.storeRelease(0);
     swapchain_start_failure_first_us = 0;
     const qint64 start_frame_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+    if (getenv("CHIAKI_LAB"))
+        fprintf(stderr, "LAB acquire %lld %lld\n", (long long)start_frame_us, (long long)(start_frame_us - start_frame_begin_us));
     if (start_frame_us >= start_frame_begin_us)
     {
         const qint64 start_frame_block_us = start_frame_us - start_frame_begin_us;
@@ -7071,7 +7234,7 @@ void QmlMainWindow::render()
     if (render_entry_us_local > 0 && render_to_start_frame_us >= render_entry_us_local)
         logLatencyStats("render_to_start_frame", render_to_start_frame_us - render_entry_us_local);
     // Submit immediately and let the swapchain / render path enforce pacing.
-    auto close_started_frame = [this, timer_owned_playback, present_interval_us, start_frame_us, depth_limit, pending_frame_waiting, pending_overflow_waiting, snapshotQueueDepth, snapshotRenderScheduleState, present_submit_interval_s](bool present) -> bool {
+    auto close_started_frame = [this, timer_owned_playback, present_interval_us, start_frame_us, depth_limit, pending_frame_waiting, pending_overflow_waiting, snapshotQueueDepth, snapshotRenderScheduleState, present_submit_interval_s, lab_pace_before_pick, lab_arrival, lab_prepick_wait_us](bool present) -> bool {
         const qint64 submit_ready_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         if (getenv("CHIAKI_LAB"))
             fprintf(stderr,"LAB ready %lld %d\n",(long long)submit_ready_us,(int)present);
@@ -7123,13 +7286,20 @@ void QmlMainWindow::render()
             vulkan_deferred_swap_enabled &&
             deferred_swap_thread &&
             deferred_present_in_flight.loadAcquire() == 0;
+        qint64 lab_pacing_us = 0;
         if (!use_deferred_swap) {
-            if (present) {
+            if (present && lab_pace_before_pick) {
+                // Already paced before the frame was picked.
+            } else if (present && lab_arrival) {
+                throttleFramePresentation(0.0); // clears pacing state and returns at once
+            } else if (present) {
                 const double pace_multiplier = pending_overflow_waiting
                     ? 0.80
                     : (present_backpressure_active.loadAcquire() != 0 ? 0.90 : 1.0);
                 const double paced_interval_s = present_submit_interval_s * pace_multiplier;
+                const auto lab_pace_begin = chiaki_time_now_monotonic_us();
                 throttleFramePresentation(paced_interval_s);
+                lab_pacing_us = chiaki_time_now_monotonic_us() - lab_pace_begin;
             }
             else
                 throttleFramePresentation(0.0);
@@ -7143,7 +7313,8 @@ void QmlMainWindow::render()
                                                             pending_frame_waiting,
                                                             pending_overflow_waiting,
                                                             present_interval_us,
-                                                            static_cast<qint64>(qMax(1.0, present_submit_interval_s * 1000000.0) + 0.5));
+                                                            lab_arrival ? 0 // no throttle on the swap thread either
+                                                                        : static_cast<qint64>(qMax(1.0, present_submit_interval_s * 1000000.0) + 0.5));
             if (async_enqueued) {
                 async_present_completion = true;
                 present_complete_us = submit_ready_us;
@@ -7154,13 +7325,20 @@ void QmlMainWindow::render()
             qint64 submit_us = submit_begin_us;
             {
                 QMutexLocker locker(&placebo_swapchain_mutex);
+                const auto lab_locked = chiaki_time_now_monotonic_us();
                 if (!pl_swapchain_submit_frame(placebo_swapchain))
                     qCWarning(chiakiGui) << "Failed to submit Placebo frame!";
                 else {
                     confirmVulkanStartup();
                     submit_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-            if (getenv("CHIAKI_LAB"))
-                fprintf(stderr,"LAB submit %lld %lld\n",(long long)submit_ready_us,(long long)submit_us);
+                    if (present)
+                        noteDirectFrameSubmitted(submit_us, lab_pacing_us + lab_prepick_wait_us);
+                    if (getenv("CHIAKI_LAB")) {
+                        fprintf(stderr,"LAB submit %lld %lld\nLAB pace %lld 0 0 %lld %lld %lld\n",
+                            (long long)submit_ready_us, (long long)submit_us, (long long)submit_ready_us,
+                            (long long)lab_pacing_us, (long long)(lab_locked - submit_begin_us),
+                            (long long)(submit_us - lab_locked));
+                    }
             logLatencyStats("pl_swapchain_submit_frame", submit_us - submit_begin_us);
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[latency] pl_swapchain_submit_frame_us=" << (submit_us - submit_begin_us)
@@ -7224,6 +7402,8 @@ void QmlMainWindow::render()
                     pl_swapchain_swap_buffers(placebo_swapchain);
                 }
                 const qint64 swap_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+                if (getenv("CHIAKI_LAB"))
+                    fprintf(stderr, "LAB swap %lld %lld\n", (long long)swap_us, (long long)(swap_us - present_swap_begin_us));
                 logSwapInterval(swap_us);
                 this->last_swap_return_us.storeRelease(swap_us);
                 present_complete_us = swap_us;
